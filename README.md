@@ -8,7 +8,7 @@ Shows the running PS5/PS4 game as your Discord status, straight from the console
 
 ## Status
 
-Tested on a PS5 Pro with firmware 14.42 and kstuff: sign-in, status and game changes work in a short test. Restarts and rest mode are not tested on a console yet. Other firmware is not tested.
+Tested on a PS5 Pro with firmware 14.42 and kstuff: sign-in, status, game changes, covers and staying signed in after restarting the plugin work. Rest mode is not tested on a console yet. Other firmware is not tested.
 
 ## Use
 
