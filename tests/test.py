@@ -1,4 +1,4 @@
-"""Runs a host build against a fake Discord. Usage: test.py BINARY DATADIR (built with API=STORE=http://127.0.0.1:18700, IMAGES=http://img.test/, PORT=18643, FAST)"""
+"""Runs a host build against a fake Discord. Usage: test.py BINARY DATADIR (built with API=STORE=http://127.0.0.1:18700, LIST=http://127.0.0.1:18700/covers.ini, IMAGES=http://img.test/, PORT=18643, FAST)"""
 import json, os, signal, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BIN, DATA = sys.argv[1:3]
@@ -11,7 +11,8 @@ class H(BaseHTTPRequestHandler):
         if self.path in ("/store/api/chihiro/00_09_000/titlecontainer/%s_00/image" % x for x in ("US/en/999/PPSA01547", "JP/ja/999/PPSA00001", "GB/en/999/CUSA00002")): c = 200
         if self.path == "/en-gb/concept/77": c, d = 200, b'[{"role":"LOGO","type":"IMAGE","url":"http://img.test/logo.png"},{"role":"MASTER","type":"IMAGE","url":"http://img.test/ok.png"}]'
         if self.path == "/en-gb/concept/78": c, d = 200, b'[{"role":"MASTER","url":"http://evil.test/x.png"}]'
-        if st["blocked"]: self.connection.close(); return
+        if self.path == "/covers.ini": c, d = 200, b"# x\nPPSA00080=https://img.test/list.png\n"
+        elif st["blocked"]: self.connection.close(); return
         self.send_response(c); self.send_header("Content-Length", str(len(d))); self.end_headers()
         if self.command == "GET": self.wfile.write(d)
     def do_POST(self):
@@ -64,7 +65,7 @@ def game(t): open(DATA + "/fake_game", "w").write(t)
 def posts(): return [x[2] for x in log if x[1].endswith("headless-sessions")]
 def dels(): return [x[2]["token"] for x in log if x[1].endswith("/delete")]
 def start(): return subprocess.Popen([BIN], stdout=subprocess.DEVNULL)
-for t, c, i in (("PPSA01547", 0, "UP1"), ("PPSA00001", 0, "JP1"), ("PPSA00002", 65536, "EP1"), ("PPSA00077", 0, "UP1"), ("PPSA00078", 0, "EP1"), ("PPSA00079", 0, "UP1")):
+for t, c, i in (("PPSA01547", 0, "UP1"), ("PPSA00001", 0, "JP1"), ("PPSA00002", 65536, "EP1"), ("PPSA00077", 0, "UP1"), ("PPSA00078", 0, "EP1"), ("PPSA00079", 0, "UP1"), ("PPSA00080", 0, "UP1"), ("PPSA08560", 0, "UP1")):
     os.makedirs(f"{DATA}/appmeta/{t}", exist_ok=True)
     json.dump({"applicationCategoryType": c, "contentId": i, "conceptId": str(int(t[4:])), "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "Gäme™ \"%s\"" % t + ("ü" * 200 if t == "PPSA00001" else "")}}}, open(f"{DATA}/appmeta/{t}/param.json", "w"))
 os.makedirs(DATA + "/appmeta/CUSA00001", exist_ok=True)
@@ -102,7 +103,7 @@ def cover(tid, what, c):
     n = len(posts()); game(tid); wait(lambda: len(posts()) > n and tid in posts()[-1]["activities"][0]["name"], "game " + tid); check(lambda: c(img()), what)
 cover("PPSA00077", "cover from the store page", lambda u: u == "http://img.test/ok.png")
 cover("PPSA00078", "foreign picture address is refused, neutral cover", lambda u: u.endswith("/assets/game.png"))
-st["blocked"] = True; cover("PPSA00079", "store blocked: best guess", lambda u: "/GB/en/999/PPSA00079_00/" in u); st["blocked"] = False
+st["blocked"] = True; cover("PPSA00079", "store blocked: image service with fallback", lambda u: u.startswith("https://images.weserv.nl/") and "/GB/en/999/PPSA00079_00/" in u and u.endswith("/assets/game.png") and len(u) < 256); cover("PPSA08560", "store blocked: built-in list", lambda u: u.startswith("https://image.api.playstation.com/")); cover("PPSA00080", "store blocked: online list", lambda u: u == "https://img.test/list.png"); st["blocked"] = False
 n = len(gets); cover("PPSA00077", "found cover is remembered", lambda u: u == "http://img.test/ok.png" and len(gets) == n)
 check(state()["live"], "shown again")
 d = len(dels()); q = p; p = start(); wait(lambda: q.poll() is not None, "a new copy replaces the old one"); check(len(dels()) == d + 1, "old copy cleared its status")

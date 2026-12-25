@@ -25,11 +25,14 @@ The page has no password, so keep the PS5 in a trusted network. Data is stored i
 The first match is used:
 
 1. Your own picture from `/data/discord-status/covers.ini`, one line per game: `PPSA12345=https://...`
-2. PlayStation Store by title ID: the region of the game first, then GB, US, JP and HK
-3. The game's store page
-4. A neutral picture
+2. [covers.ini](covers.ini) from this project, for games the store does not know by title ID. The newest list is loaded from GitHub, so additions are welcome.
+3. PlayStation Store by title ID: the region of the game first, then GB, US, JP and HK
+4. The game's store page
+5. A neutral picture
 
-For steps 2 and 3 the console asks the public store website once per game, without any login. Found covers are saved in `covers_cache.json`. To turn this off, create an empty file `/data/discord-status/no-store-lookup`. The plugin then only guesses the address. The same happens if your DNS blocks the store.
+For steps 3 and 4 the console asks the public store website once per game, without any login. Found covers are saved in `covers_cache.json`.
+
+If the console cannot reach the store, for example because your DNS blocks it, the block is not bypassed. Discord then gets the cover through [images.weserv.nl](https://images.weserv.nl), which falls back to the neutral picture. To always use this way, create an empty file `/data/discord-status/no-store-lookup`.
 
 ## Build
 

@@ -52,10 +52,14 @@
 #ifndef IMAGES
 #define IMAGES "https://image.api.playstation.com/"
 #endif
-#define DEFAULT_COVER "https://raw.githubusercontent.com/Pyro1992/ps5-discord-status/main/assets/game.png"
+#define REPO "https://raw.githubusercontent.com/Pyro1992/ps5-discord-status/main"
+#define DEFAULT_COVER REPO "/assets/game.png"
+#ifndef LIST
+#define LIST REPO "/covers.ini"
+#endif
 #define F_LOG DIR_DATA "/log.txt"
 
-extern const char ca_pem[], ca_pem_end[], page_html[], page_html_end[];
+extern const char ca_pem[], ca_pem_end[], page_html[], page_html_end[], covers_ini[];
 
 enum { OUT, WAITING, IN };
 /* Shared with the web thread, guarded by mu. */
@@ -537,19 +541,43 @@ static void game_info(const char *tid, game_t *g) {
   if (!g->name[0])
     snprintf(g->name, sizeof g->name, "%s", tid);
 }
-static int cover_from_ini(const char *tid, char *out, size_t cap) {
-  char l[400];
+/* Looks for a line "TITLEID=https://...". */
+static int cover_from_list(const char *p, const char *tid, char *out, size_t cap) {
   int ok = 0;
-  FILE *f = fopen(F_COVERS, "r");
-  while (f && fgets(l, sizeof l, f))
-    if (!strncmp(l, tid, 9) && l[9] == '=') {
-      l[strcspn(l, "\r\n")] = 0;
-      snprintf(out, cap, "%s", l + 10);
-      ok = out[0] != 0;
+  while (p && *p) {
+    size_t n = strcspn(p, "\r\n");
+    if (n > 18 && !strncmp(p, tid, 9) && !strncmp(p + 9, "=https://", 9) && n - 10 < cap) {
+      memcpy(out, p + 10, n - 10);
+      out[n - 10] = 0;
+      ok = 1;
     }
-  if (f)
-    fclose(f);
+    p += n;
+    p += strspn(p, "\r\n");
+  }
   return ok;
+}
+static int cover_from_ini(const char *tid, char *out, size_t cap) {
+  static char b[65536];
+  FILE *f = fopen(F_COVERS, "r");
+  if (!f)
+    return 0;
+  b[fread(b, 1, sizeof b - 1, f)] = 0;
+  fclose(f);
+  return cover_from_list(b, tid, out, cap);
+}
+/* The list in this program, then the newest one from the project page, loaded once per start. */
+static int cover_from_project(const char *tid, char *out, size_t cap) {
+  static buf_t online;
+  static int asked;
+  if (cover_from_list(covers_ini, tid, out, cap))
+    return 1;
+  if (!asked) {
+    long code = fetch(LIST, &online);
+    asked = code != 0;
+    if (code != 200 && online.p)
+      online.p[0] = 0, online.n = 0;
+  }
+  return cover_from_list(online.p, tid, out, cap);
 }
 /* The main picture of the store page. */
 static int cover_from_page(const char *html, char *out, size_t cap) {
@@ -569,7 +597,7 @@ static int cover_from_page(const char *html, char *out, size_t cap) {
   }
   return 0;
 }
-/* covers.ini, saved result, store by title ID, store page, neutral picture. Discord loads the picture itself. */
+/* Own list, project list, saved result, store by title ID, store page, neutral picture. Discord loads the picture itself. */
 static void find_cover(game_t *g) {
   static const char *const all[] = {"GB/en", "US/en", "JP/ja", "HK/en"};
   const char *own = g->region == 'U' ? "US/en" : g->region == 'J' ? "JP/ja" : g->region == 'H' ? "HK/en" : "GB/en";
@@ -578,7 +606,7 @@ static void find_cover(game_t *g) {
   int found = 0;
   long code = 1;
 
-  if (cover_from_ini(g->tid, g->cover, sizeof g->cover))
+  if (cover_from_ini(g->tid, g->cover, sizeof g->cover) || cover_from_project(g->tid, g->cover, sizeof g->cover))
     return;
   cache = json_load_file(F_CACHE, 0, NULL);
   if (!json_is_object(cache)) {
@@ -591,8 +619,11 @@ static void find_cover(game_t *g) {
     json_decref(cache);
     return;
   }
-  /* a guess in case the store cannot be asked: the British one knows the most titles */
-  snprintf(g->cover, sizeof g->cover, STORE "/store/api/chihiro/00_09_000/titlecontainer/%s/999/%s_00/image",
+  /* If the console cannot ask the store (DNS blocker), an image service does it for Discord
+     and falls back to the neutral picture. The British store knows the most titles. */
+  snprintf(g->cover, sizeof g->cover,
+           "https://images.weserv.nl/?url=store.playstation.com/store/api/chihiro/00_09_000/titlecontainer/%s/999/%s_00/image"
+           "&w=512&default=" DEFAULT_COVER,
            g->region == 'J' || g->region == 'H' ? own : "GB/en", g->tid);
   if (access(F_NO_LOOKUP, F_OK) == 0) {
     json_decref(cache);
@@ -625,7 +656,7 @@ static void find_cover(game_t *g) {
   } else if (code) {
     snprintf(g->cover, sizeof g->cover, "%s", DEFAULT_COVER);
   }
-  logf_("cover: %s", found ? g->cover : code ? "none in the store, using the neutral one" : "store not reachable");
+  logf_("cover: %s", found ? g->cover : code ? "none in the store, using the neutral one" : "store not reachable, using the image service");
   json_decref(cache);
 }
 
