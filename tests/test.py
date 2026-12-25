@@ -1,10 +1,19 @@
-"""Runs a host build against a fake Discord. Usage: test.py BINARY DATADIR (built with API=http://127.0.0.1:18700, PORT=18643, FAST)"""
+"""Runs a host build against a fake Discord. Usage: test.py BINARY DATADIR (built with API=STORE=http://127.0.0.1:18700, IMAGES=http://img.test/, PORT=18643, FAST)"""
 import json, os, signal, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BIN, DATA = sys.argv[1:3]
-log, st = [], dict(approve=False, deny=False, access="A1", refresh="R1", n=1, reject_ps5=False, limit=0, down=False)
+gets, log, st = [], [], dict(blocked=False, approve=False, deny=False, access="A1", refresh="R1", n=1, reject_ps5=False, limit=0, down=False)
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def do_HEAD(self): self.do_GET()
+    def do_GET(self):
+        gets.append(self.path); d = b""; c = 404
+        if self.path in ("/store/api/chihiro/00_09_000/titlecontainer/%s_00/image" % x for x in ("US/en/999/PPSA01547", "JP/ja/999/PPSA00001", "GB/en/999/CUSA00002")): c = 200
+        if self.path == "/en-gb/concept/77": c, d = 200, b'[{"role":"LOGO","type":"IMAGE","url":"http://img.test/logo.png"},{"role":"MASTER","type":"IMAGE","url":"http://img.test/ok.png"}]'
+        if self.path == "/en-gb/concept/78": c, d = 200, b'[{"role":"MASTER","url":"http://evil.test/x.png"}]'
+        if st["blocked"]: self.connection.close(); return
+        self.send_response(c); self.send_header("Content-Length", str(len(d))); self.end_headers()
+        if self.command == "GET": self.wfile.write(d)
     def do_POST(self):
         b = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         def out(c, j=None, **h):
@@ -50,14 +59,14 @@ def wait(c, what, t=15):
         except OSError: pass
         time.sleep(.2)
     print("FAIL", what, "\n", log[-4:]); p.kill(); sys.exit(1)
-def check(c, what): wait(lambda: c, what, .1)
+def check(c, what): wait(c if callable(c) else lambda: c, what, .1)
 def game(t): open(DATA + "/fake_game", "w").write(t)
 def posts(): return [x[2] for x in log if x[1].endswith("headless-sessions")]
 def dels(): return [x[2]["token"] for x in log if x[1].endswith("/delete")]
 def start(): return subprocess.Popen([BIN], stdout=subprocess.DEVNULL)
-for t, c in (("PPSA01547", 0), ("PPSA00001", 0), ("PPSA00002", 65536)):
+for t, c, i in (("PPSA01547", 0, "UP1"), ("PPSA00001", 0, "JP1"), ("PPSA00002", 65536, "EP1"), ("PPSA00077", 0, "UP1"), ("PPSA00078", 0, "EP1"), ("PPSA00079", 0, "UP1")):
     os.makedirs(f"{DATA}/appmeta/{t}", exist_ok=True)
-    json.dump({"applicationCategoryType": c, "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "Gäme™ \"%s\"" % t + ("ü" * 200 if t == "PPSA00001" else "")}}}, open(f"{DATA}/appmeta/{t}/param.json", "w"))
+    json.dump({"applicationCategoryType": c, "contentId": i, "conceptId": str(int(t[4:])), "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "Gäme™ \"%s\"" % t + ("ü" * 200 if t == "PPSA00001" else "")}}}, open(f"{DATA}/appmeta/{t}/param.json", "w"))
 os.makedirs(DATA + "/appmeta/CUSA00001", exist_ok=True)
 import struct
 keys, val = b"TITLE\0", b"Old Game\0"
@@ -77,18 +86,25 @@ check(oct(os.stat(DATA + "/login.json").st_mode)[-3:] == "600", "login file is p
 check(not posts(), "nothing is shown without a game")
 game("PPSA01547"); wait(lambda: state()["live"], "game is shown")
 a = posts()[-1]["activities"][0]
-check(a["name"] == 'Gäme™ "PPSA01547"' and a["platform"] == "ps5" and "PPSA01547_00" in a["assets"]["large_image"], "name, platform and cover")
+check(a["name"] == 'Gäme™ "PPSA01547"' and a["platform"] == "ps5" and "/US/en/999/PPSA01547_00/" in a["assets"]["large_image"], "name, platform and cover")
 check(abs(a["timestamps"]["start"] / 1000 - time.time()) < 15, "start time")
 tok = json.dumps(posts()[-1]); n = len(posts()); wait(lambda: len(posts()) > n and posts()[-1].get("token"), "status is renewed with its token")
 check(posts()[-1]["activities"][0]["timestamps"] == a["timestamps"], "renewal keeps the start time")
 d = len(dels()); game("PPSA00001"); wait(lambda: posts()[-1]["activities"][0]["name"].endswith("ü"), "game change, long name is cut cleanly")
-check(len(dels()) == d + 1, "old status was removed first")
+check(len(dels()) == d + 1, "old status was removed first"); check("/JP/ja/" in posts()[-1]["activities"][0]["assets"]["large_image"], "Japanese game uses the Japanese store")
 game("PPSA00002"); wait(lambda: len(dels()) == d + 2, "media app hides the status")
 st["reject_ps5"] = True; game("CUSA00001"); wait(lambda: posts()[-1]["activities"][0]["platform"] == "desktop", "falls back if ps5 is refused")
 a = posts()[-1]["activities"][0]; check(a["name"] == "Old Game" and a["assets"]["large_image"] == "https://example.com/a.png", "PS4 name and own cover")
 st["access"] = "changed"; n = st["n"]; wait(lambda: st["n"] == n + 1 and posts()[-1].get("token"), "expired access token is renewed")
 d = len(dels()); game(""); wait(lambda: len(dels()) == d + 1, "status goes away with the game")
-game("PPSA01547"); wait(lambda: state()["live"], "shown again")
+img = lambda: posts()[-1]["activities"][0]["assets"]["large_image"]
+def cover(tid, what, c):
+    n = len(posts()); game(tid); wait(lambda: len(posts()) > n and tid in posts()[-1]["activities"][0]["name"], "game " + tid); check(lambda: c(img()), what)
+cover("PPSA00077", "cover from the store page", lambda u: u == "http://img.test/ok.png")
+cover("PPSA00078", "foreign picture address is refused, neutral cover", lambda u: u.endswith("/assets/game.png"))
+st["blocked"] = True; cover("PPSA00079", "store blocked: best guess", lambda u: "/GB/en/999/PPSA00079_00/" in u); st["blocked"] = False
+n = len(gets); cover("PPSA00077", "found cover is remembered", lambda u: u == "http://img.test/ok.png" and len(gets) == n)
+check(state()["live"], "shown again")
 d = len(dels()); q = p; p = start(); wait(lambda: q.poll() is not None, "a new copy replaces the old one"); check(len(dels()) == d + 1, "old copy cleared its status")
 wait(lambda: state()["live"], "still signed in after a restart")
 p.kill(); p.wait(); d = len(dels()); p = start(); wait(lambda: state()["live"] and len(dels()) == d + 1, "leftover status is removed after a hard stop")

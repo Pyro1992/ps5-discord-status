@@ -4,11 +4,11 @@ Shows the running PS5/PS4 game as your Discord status, straight from the console
 
 - Signs in with Discord's own device login (QR code). The permission covers your status only (`sdk.social_layer_presence`). It never uses your account token.
 - Does not patch any process.
-- Discord loads the cover from the PlayStation Store. The console does not contact the store.
+- Finds the cover by itself, see [Covers](#covers).
 
 ## Status
 
-Tested on a PS5 Pro with firmware 14.42 and kstuff: sign-in and status work with GTA VI in a short test. Game changes, restarts and rest mode are not tested on a console yet. Other firmware is not tested.
+Tested on a PS5 Pro with firmware 14.42 and kstuff: sign-in, status and game changes work in a short test. Restarts and rest mode are not tested on a console yet. Other firmware is not tested.
 
 ## Use
 
@@ -18,7 +18,18 @@ Tested on a PS5 Pro with firmware 14.42 and kstuff: sign-in and status work with
 
 The login is kept after a restart. To remove it, use **Log out** on the same page or Discord's settings under Authorized Apps.
 
-The page has no password, so keep the PS5 in a trusted network. Data is stored in `/data/discord-status`. `login.json` holds the login, so do not share it. Own covers go into `covers.ini` as `PPSA12345=https://...`.
+The page has no password, so keep the PS5 in a trusted network. Data is stored in `/data/discord-status`. `login.json` holds the login, so do not share it.
+
+## Covers
+
+The first match is used:
+
+1. Your own picture from `/data/discord-status/covers.ini`, one line per game: `PPSA12345=https://...`
+2. PlayStation Store by title ID: the region of the game first, then GB, US, JP and HK
+3. The game's store page
+4. A neutral picture
+
+For steps 2 and 3 the console asks the public store website once per game, without any login. Found covers are saved in `covers_cache.json`. To turn this off, create an empty file `/data/discord-status/no-store-lookup`. The plugin then only guesses the address. The same happens if your DNS blocks the store.
 
 ## Build
 

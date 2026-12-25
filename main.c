@@ -26,7 +26,7 @@
 #include <sys/syscall.h>
 #endif
 
-#define VERSION "0.1"
+#define VERSION "0.1.1"
 /* Discord app of llsc12/SwitchRPC (public client with the Social SDK enabled). */
 #define CLIENT_ID "1249119754522857616"
 #ifndef API
@@ -44,6 +44,15 @@
 #define F_LOGIN DIR_DATA "/login.json"
 #define F_SESSION DIR_DATA "/session.txt"
 #define F_COVERS DIR_DATA "/covers.ini"
+#define F_CACHE DIR_DATA "/covers_cache.json"
+#define F_NO_LOOKUP DIR_DATA "/no-store-lookup"
+#ifndef STORE
+#define STORE "https://store.playstation.com"
+#endif
+#ifndef IMAGES
+#define IMAGES "https://image.api.playstation.com/"
+#endif
+#define DEFAULT_COVER "https://raw.githubusercontent.com/Pyro1992/ps5-discord-status/main/assets/game.png"
 #define F_LOG DIR_DATA "/log.txt"
 
 extern const char ca_pem[], ca_pem_end[], page_html[], page_html_end[];
@@ -176,7 +185,7 @@ typedef struct {
 static size_t on_body(char *d, size_t s, size_t n, void *u) {
   buf_t *b = u;
   n *= s;
-  if (b->n + n > 1 << 20)
+  if (b->n + n > 8 << 20)
     return 0;
   char *q = realloc(b->p, b->n + n + 1);
   if (!q)
@@ -254,6 +263,37 @@ static long api(const char *path, int json, const char *body, json_t **out) {
   curl_slist_free_all(h);
   curl_easy_cleanup(c);
   free(b.p);
+  return code;
+}
+
+/* Public web request without any login. Returns the HTTP code, 0 if there was no answer. */
+static long fetch(const char *url, buf_t *b) {
+  long code = 0;
+  CURL *c = curl_easy_init();
+  if (!c)
+    return 0;
+  struct curl_blob ca = {(void *)ca_pem, (size_t)(ca_pem_end - ca_pem), CURL_BLOB_NOCOPY};
+  curl_easy_setopt(c, CURLOPT_URL, url);
+  curl_easy_setopt(c, CURLOPT_USERAGENT, "PS5DiscordStatus/" VERSION);
+  curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &ca);
+  curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(c, CURLOPT_MAXREDIRS, 4L);
+  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 5L);
+  curl_easy_setopt(c, CURLOPT_TIMEOUT, 15L);
+  if (b) {
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, b);
+  } else {
+    curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+  }
+  CURLcode r = curl_easy_perform(c);
+  if (r == CURLE_OK)
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+  else
+    logf_("cover lookup: %s", curl_easy_strerror(r));
+  curl_easy_cleanup(c);
   return code;
 }
 
@@ -370,6 +410,9 @@ static void login_poll(void) {
 /* ---- games ---- */
 typedef struct {
   char tid[10], name[128];
+  char region;     /* first letter of the content ID: E, U, J, H ... */
+  char concept[16]; /* store page */
+  char cover[400];  /* set by find_cover() */
   int skip;
 } game_t;
 
@@ -467,6 +510,12 @@ static void game_info(const char *tid, game_t *g) {
         n = json_string_value(json_object_get(json_object_get(loc, def), "titleName"));
       if (n)
         snprintf(g->name, sizeof g->name, "%s", n);
+      const char *id = json_string_value(json_object_get(j, "contentId"));
+      if (id)
+        g->region = id[0];
+      id = json_string_value(json_object_get(j, "conceptId"));
+      if (id && *id && strspn(id, "0123456789") == strlen(id) && strlen(id) < sizeof g->concept)
+        strcpy(g->concept, id);
       /* 0 = game, media apps have other categories */
       g->skip = json_integer_value(json_object_get(j, "applicationCategoryType")) != 0;
       json_decref(j);
@@ -488,18 +537,96 @@ static void game_info(const char *tid, game_t *g) {
   if (!g->name[0])
     snprintf(g->name, sizeof g->name, "%s", tid);
 }
-/* Discord loads the picture, the console never contacts the store. */
-static void cover_url(const char *tid, char *out, size_t cap) {
+static int cover_from_ini(const char *tid, char *out, size_t cap) {
   char l[400];
+  int ok = 0;
   FILE *f = fopen(F_COVERS, "r");
-  snprintf(out, cap, "https://store.playstation.com/store/api/chihiro/00_09_000/titlecontainer/US/en/999/%s_00/image", tid);
   while (f && fgets(l, sizeof l, f))
     if (!strncmp(l, tid, 9) && l[9] == '=') {
       l[strcspn(l, "\r\n")] = 0;
       snprintf(out, cap, "%s", l + 10);
+      ok = out[0] != 0;
     }
   if (f)
     fclose(f);
+  return ok;
+}
+/* The main picture of the store page. */
+static int cover_from_page(const char *html, char *out, size_t cap) {
+  static const char *const roles[] = {"\"role\":\"MASTER\"", "\"role\":\"GAMEHUB_COVER_ART\""};
+  for (int i = 0; html && i < 2; i++) {
+    const char *p = strstr(html, roles[i]), *end = p ? strchr(p, '}') : NULL;
+    const char *u = p ? strstr(p, "\"url\":\"" IMAGES) : NULL;
+    if (!u || !end || u > end)
+      continue;
+    u += 7;
+    size_t n = strcspn(u, "\"\\?");
+    if (n < cap) {
+      memcpy(out, u, n);
+      out[n] = 0;
+      return 1;
+    }
+  }
+  return 0;
+}
+/* covers.ini, saved result, store by title ID, store page, neutral picture. Discord loads the picture itself. */
+static void find_cover(game_t *g) {
+  static const char *const all[] = {"GB/en", "US/en", "JP/ja", "HK/en"};
+  const char *own = g->region == 'U' ? "US/en" : g->region == 'J' ? "JP/ja" : g->region == 'H' ? "HK/en" : "GB/en";
+  char url[300];
+  json_t *cache;
+  int found = 0;
+  long code = 1;
+
+  if (cover_from_ini(g->tid, g->cover, sizeof g->cover))
+    return;
+  cache = json_load_file(F_CACHE, 0, NULL);
+  if (!json_is_object(cache)) {
+    json_decref(cache);
+    cache = json_object();
+  }
+  const char *c = json_string_value(json_object_get(cache, g->tid));
+  if (c) {
+    snprintf(g->cover, sizeof g->cover, "%s", c);
+    json_decref(cache);
+    return;
+  }
+  /* a guess in case the store cannot be asked: the British one knows the most titles */
+  snprintf(g->cover, sizeof g->cover, STORE "/store/api/chihiro/00_09_000/titlecontainer/%s/999/%s_00/image",
+           g->region == 'J' || g->region == 'H' ? own : "GB/en", g->tid);
+  if (access(F_NO_LOOKUP, F_OK) == 0) {
+    json_decref(cache);
+    return;
+  }
+  for (int i = -1; i < 4 && !found && code && !g_quit; i++) {
+    const char *s = i < 0 ? own : all[i];
+    if (i >= 0 && !strcmp(s, own))
+      continue;
+    snprintf(url, sizeof url, STORE "/store/api/chihiro/00_09_000/titlecontainer/%s/999/%s_00/image", s, g->tid);
+    code = fetch(url, NULL);
+    if (code == 200) {
+      snprintf(g->cover, sizeof g->cover, "%s", url);
+      found = 1;
+    }
+  }
+  if (!found && code && g->concept[0]) {
+    buf_t b = {0};
+    snprintf(url, sizeof url, STORE "/%s/concept/%s", g->region == 'J' ? "ja-jp" : "en-gb", g->concept);
+    code = fetch(url, &b);
+    found = code == 200 && cover_from_page(b.p, g->cover, sizeof g->cover);
+    free(b.p);
+  }
+  if (found) {
+    json_object_set_new(cache, g->tid, json_string(g->cover));
+    char *d = json_dumps(cache, JSON_INDENT(1));
+    if (d)
+      write_private(F_CACHE, d);
+    free(d);
+  } else if (code) {
+    snprintf(g->cover, sizeof g->cover, "%s", DEFAULT_COVER);
+  }
+  logf_("cover: %s", found ? g->cover : code ? "none in the store, using the neutral one" : "store not reachable");
+  json_decref(cache);
 }
 
 /* ---- status ---- */
@@ -522,14 +649,14 @@ static int status_delete(void) {
   }
   return 0;
 }
-static int status_post(const game_t *g, int64_t start) {
-  char img[420];
-  cover_url(g->tid, img, sizeof img);
+static int status_post(game_t *g, int64_t start) {
+  if (!g->cover[0])
+    find_cover(g);
   for (;;) {
     int64_t st = start + clock_off, now = (int64_t)time(NULL) + clock_off;
     json_t *a = json_pack("{s:i,s:i,s:s,s:s,s:s,s:s,s:{s:I},s:{s:s,s:s}}", "type", 0, "flags", 0, "application_id", CLIENT_ID,
                           "platform", platform, "name", g->name, "state", "on PlayStation 5", "timestamps", "start",
-                          (json_int_t)((st > now ? now : st) * 1000), "assets", "large_image", img, "large_text", g->name);
+                          (json_int_t)((st > now ? now : st) * 1000), "assets", "large_image", g->cover, "large_text", g->name);
     json_t *j = json_pack("{s:[o]}", "activities", a), *r;
     if (!j) {
       logf_("cannot build the status");
