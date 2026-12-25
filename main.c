@@ -1,5 +1,5 @@
 /* PS5 Discord Status: shows the running game on Discord, straight from the console.
-   Signs in with Discord's OAuth2 device flow (presence scope only), never with a user token. MIT. */
+   Signs in with Discord's OAuth2 device flow (presence scope only), never with a user token. GPL-3.0-or-later, see LICENSE. */
 #include <arpa/inet.h>
 #include <curl/curl.h>
 #include <errno.h>
