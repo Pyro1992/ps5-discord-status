@@ -1,0 +1,21 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PS5 Discord Status</title><style>
+body{background:#1e1f22;color:#f2f3f5;font:22px sans-serif;text-align:center;margin:0;padding:24px}
+#qr{background:#fff;border-radius:16px;padding:12px;width:340px;height:340px}
+b{font-size:34px;letter-spacing:3px}button{font-size:24px;padding:14px 32px;border:0;border-radius:10px;background:#5865f2;color:#fff;margin:14px}
+button:focus{outline:4px solid #fff}.dim{color:#b5bac1;font-size:18px}.err{color:#ffb3b3}.ok{color:#7ee2a8}
+</style></head><body><h2>PS5 Discord Status</h2><div id="c">...</div><script>
+var de=(navigator.language||'').slice(0,2)=='de',shown='',auto=true;
+function t(d,e){return de?d:e}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return '&#'+c.charCodeAt(0)+';'})}
+function rq(m,u,f){var x=new XMLHttpRequest();x.open(m,u,true);if(m=='POST')x.setRequestHeader('X-Discord-Status','1');x.onload=function(){if(f)f(x.responseText)};x.send()}
+function post(u){auto=false;shown='';rq('POST',u,function(){setTimeout(poll,600)})}
+function draw(s){var h='';
+if(s.state=='wait'){h='<img id="qr" src="/qr.svg?'+esc(s.code)+'"><p>'+t('Mit der Handy-Kamera scannen und bei Discord auf Autorisieren tippen.','Scan with your phone camera and tap Authorize in Discord.')+'</p><p class="dim">'+t('Oder ','Or open ')+'discord.com/activate'+t(' öffnen und diesen Code eingeben:',' and enter this code:')+'</p><b>'+esc(s.code)+'</b>'}
+else if(s.state=='in'){h='<p class="ok">'+t('Mit Discord verbunden','Connected to Discord')+'</p><p>'+(s.game?esc(s.game)+' - '+(s.live?t('wird angezeigt','is shown'):t('wird gesendet','sending')):t('Kein Spiel offen','No game running'))+'</p><button onclick="post(\'/api/logout\')">'+t('Abmelden','Log out')+'</button><p class="dim">'+t('Diese Seite kann zu.','You can close this page.')+'</p>'}
+else{h='<button onclick="post(\'/api/login\')">'+t('Mit Discord verbinden','Connect to Discord')+'</button>'}
+if(s.err)h+='<p class="err">'+esc(s.err)+'</p>';
+if(h!=shown){shown=h;document.getElementById('c').innerHTML=h}
+if(s.state=='out'&&!s.err&&auto){auto=false;post('/api/login')}}
+function poll(){rq('GET','/api/state',function(r){try{draw(JSON.parse(r))}catch(e){}})}
+poll();setInterval(poll,2000);
+</script></body></html>
