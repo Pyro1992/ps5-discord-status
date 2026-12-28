@@ -1,4 +1,4 @@
-"""Runs a host build against a fake Discord. Usage: test.py BINARY DATADIR (built with API=STORE=http://127.0.0.1:18700, LIST=http://127.0.0.1:18700/covers.ini, IMAGES=http://img.test/, PORT=18643, FAST)"""
+"""Runs a host build against a fake Discord. Usage: test.py BINARY DATADIR (built with API=STORE=http://127.0.0.1:18700, LIST=http://127.0.0.1:18700/covers.ini, IMAGES=http://img.test/, STEAM_CDN=STEAM_STORE=http://127.0.0.1:18700, PORT=18643, FAST)"""
 import json, os, signal, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BIN, DATA = sys.argv[1:3]
@@ -11,6 +11,9 @@ class H(BaseHTTPRequestHandler):
         if self.path in ("/store/api/chihiro/00_09_000/titlecontainer/%s_00/image" % x for x in ("US/en/999/PPSA01547", "JP/ja/999/PPSA00001", "GB/en/999/CUSA00002")): c = 200
         if self.path == "/en-gb/concept/77": c, d = 200, b'[{"role":"LOGO","type":"IMAGE","url":"http://img.test/logo.png"},{"role":"MASTER","type":"IMAGE","url":"http://img.test/ok.png"}]'
         if self.path == "/en-gb/concept/78": c, d = 200, b'[{"role":"MASTER","url":"http://evil.test/x.png"}]'
+        if self.path == "/steam/apps/220/library_600x900.jpg": c = 200
+        for i, u in (("330", "https://shared.akamai.steamstatic.com/a/330/header.jpg?t=1"), ("440", "https://steamstatic.com.evil.test/x.jpg")):
+            if self.path == "/api/appdetails?appids=%s&filters=basic" % i: c, d = 200, json.dumps({i: {"success": True, "data": {"header_image": u}}}).encode()
         if self.path == "/covers.ini": c, d = 200, b"# x\nPPSA00080=https://img.test/list.png\n"
         elif st["blocked"]: self.connection.close(); return
         self.send_response(c); self.send_header("Content-Length", str(len(d))); self.end_headers()
@@ -105,6 +108,26 @@ cover("PPSA00077", "cover from the store page", lambda u: u == "http://img.test/
 cover("PPSA00078", "foreign picture address is refused, neutral cover", lambda u: u.endswith("/assets/game.png"))
 st["blocked"] = True; cover("PPSA00079", "store blocked: image service with fallback", lambda u: u.startswith("https://images.weserv.nl/") and "/GB/en/999/PPSA00079_00/" in u and u.endswith("/assets/game.png") and len(u) < 256); cover("PPSA08560", "store blocked: built-in list", lambda u: u.startswith("https://image.api.playstation.com/")); cover("PPSA00080", "store blocked: online list", lambda u: u == "https://img.test/list.png"); st["blocked"] = False
 n = len(gets); cover("PPSA00077", "found cover is remembered", lambda u: u == "http://img.test/ok.png" and len(gets) == n)
+def pc(tid, install, name, cat=0, launch=True):
+    f = f"{DATA}/homebrew/{tid}"; os.makedirs(f + "/sce_sys", exist_ok=True)
+    if name: json.dump({"applicationCategoryType": cat, "titleId": tid, "localizedParameters": {"en-US": {"titleName": name}}}, open(f + "/sce_sys/param.json", "w"))
+    if launch: json.dump({"schema_version": 1, "app_id": 1, "title_id": tid, "install_id": install}, open(f + "/game-launch.json", "w"))
+def play(tid, name, what, c):
+    n = len(posts()); game(tid); wait(lambda: len(posts()) > n and posts()[-1]["activities"][0]["name"] == name, "Playden: " + name); check(lambda: c(img()), what)
+neutral = lambda u: u.endswith("/assets/game.png") and "weserv" not in u
+pc("FAKE78001", "steam-220", "Half-Life 2", 65536); pc("FAKE78002", "steam-330", "New Game"); pc("FAKE78003", "steam-440", "Odd Game"); pc("FAKE78004", "gog-1207658924", "GOG Game"); pc("FAKE78005", "steam-550", ""); pc("FAKE78006", "", "No Launch File", launch=False)
+os.makedirs(DATA + "/appmeta/FAKE78001", exist_ok=True); json.dump({"localizedParameters": {"en-US": {"titleName": "Stale"}}}, open(DATA + "/appmeta/FAKE78001/param.json", "w"))
+play("FAKE78001", "Half-Life 2", "Steam cover, whatever the title category", lambda u: u.endswith("/steam/apps/220/library_600x900.jpg"))
+play("FAKE78002", "New Game", "cover from the Steam store", lambda u: u == "https://shared.akamai.steamstatic.com/a/330/header.jpg")
+play("FAKE78003", "Odd Game", "foreign Steam picture address is refused", neutral)
+play("FAKE78004", "GOG Game", "other store: neutral cover", neutral)
+play("FAKE78005", "Steam game 550", "no picture on Steam: neutral cover", neutral)
+play("FAKE78006", "No Launch File", "no launch file: name is still shown", neutral)
+pc("FAKE78001", "steam-330", "Replaced"); play("FAKE78001", "Replaced", "reused title ID gets the new game's cover", lambda u: u.endswith("/a/330/header.jpg"))
+open(DATA + "/covers.ini", "a").write("steam-660=https://example.com/own.png\n"); pc("FAKE78007", "steam-660", "Own Cover"); play("FAKE78007", "Own Cover", "own cover by Steam app ID", lambda u: u == "https://example.com/own.png")
+st["blocked"] = True; pc("FAKE78008", "steam-770", "Blocked"); play("FAKE78008", "Blocked", "Steam blocked: image service with fallback", lambda u: u.startswith("https://images.weserv.nl/") and "/apps/770/" in u and len(u) < 256); st["blocked"] = False
+d = len(dels()); game("FAKE77031"); wait(lambda: len(dels()) == d + 1, "Playden's own launcher is not shown as a game")
+game("FAKE78001"); wait(lambda: state()["live"], "PC game again")
 check(state()["live"], "shown again")
 d = len(dels()); q = p; p = start(); wait(lambda: q.poll() is not None, "a new copy replaces the old one"); check(len(dels()) == d + 1, "old copy cleared its status")
 wait(lambda: state()["live"], "still signed in after a restart")
