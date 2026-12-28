@@ -26,7 +26,7 @@
 #include <sys/syscall.h>
 #endif
 
-#define VERSION "0.1.1"
+#define VERSION "0.2.0"
 /* Discord app of llsc12/SwitchRPC (public client with the Social SDK enabled). */
 #define CLIENT_ID "1249119754522857616"
 #ifndef API
@@ -51,6 +51,20 @@
 #endif
 #ifndef IMAGES
 #define IMAGES "https://image.api.playstation.com/"
+#endif
+/* Playden (PC games): one title FAKE78xxx per game, see github.com/leolobato/playden-ps5 */
+#ifndef HOMEBREW
+#ifdef __PROSPERO__
+#define HOMEBREW "/data/homebrew"
+#else
+#define HOMEBREW DIR_DATA "/homebrew"
+#endif
+#endif
+#ifndef STEAM_CDN
+#define STEAM_CDN "https://cdn.cloudflare.steamstatic.com"
+#endif
+#ifndef STEAM_STORE
+#define STEAM_STORE "https://store.steampowered.com"
 #endif
 #define REPO "https://raw.githubusercontent.com/Pyro1992/ps5-discord-status/main"
 #define DEFAULT_COVER REPO "/assets/game.png"
@@ -418,9 +432,17 @@ typedef struct {
   char concept[16]; /* store page */
   char cover[400];  /* set by find_cover() */
   int skip;
+  int playden;     /* PC game started by Playden */
+  char steam[12];  /* its Steam app ID, empty for other stores and imported games */
 } game_t;
 
+/* Playden's games. Its launcher is FAKE77031, which is not a game. */
+static int is_playden(const char *p) {
+  return !memcmp(p, "FAKE78", 6) && strspn(p + 6, "0123456789") == 3 && p[9] == 0;
+}
 static int is_tid(const char *p) {
+  if (is_playden(p))
+    return 1;
   if (memcmp(p, "PPSA", 4) && memcmp(p, "CUSA", 4))
     return 0;
   for (int i = 4; i < 9; i++)
@@ -499,12 +521,34 @@ static int name_from_sfo(const char *path, char *out, size_t cap) {
   }
   return 0;
 }
+/* Playden names the game of a title in game-launch.json: "install_id":"steam-220", or gog-, epic-, ea- and local-. */
+static void playden_info(game_t *g) {
+  char p[256];
+  g->playden = 1;
+  snprintf(p, sizeof p, HOMEBREW "/%s/game-launch.json", g->tid);
+  json_t *j = json_load_file(p, 0, NULL);
+  const char *id = json_string_value(json_object_get(j, "install_id"));
+  if (id && !strncmp(id, "steam-", 6)) {
+    size_t n = strspn(id + 6, "0123456789");
+    if (n && n < sizeof g->steam && !id[6 + n])
+      strcpy(g->steam, id + 6);
+  }
+  if (!j)
+    logf_("cannot read %s", p);
+  json_decref(j);
+}
 static void game_info(const char *tid, game_t *g) {
   char p[256];
   memset(g, 0, sizeof *g);
   snprintf(g->tid, sizeof g->tid, "%s", tid);
-  for (size_t i = 0; i < sizeof meta_dirs / sizeof *meta_dirs && !g->name[0]; i++) {
-    snprintf(p, sizeof p, "%s/%s/param.json", meta_dirs[i], tid);
+  if (is_playden(tid))
+    playden_info(g);
+  /* Playden gives a free title to the next game, so its own folder comes before the console's copy. */
+  for (int i = g->playden ? -1 : 0; i < (int)(sizeof meta_dirs / sizeof *meta_dirs) && !g->name[0]; i++) {
+    if (i < 0)
+      snprintf(p, sizeof p, HOMEBREW "/%s/sce_sys/param.json", tid);
+    else
+      snprintf(p, sizeof p, "%s/%s/param.json", meta_dirs[i], tid);
     json_t *j = json_load_file(p, JSON_DISABLE_EOF_CHECK, NULL);
     if (j) {
       json_t *loc = json_object_get(j, "localizedParameters");
@@ -521,10 +565,10 @@ static void game_info(const char *tid, game_t *g) {
       if (id && *id && strspn(id, "0123456789") == strlen(id) && strlen(id) < sizeof g->concept)
         strcpy(g->concept, id);
       /* 0 = game, media apps have other categories */
-      g->skip = json_integer_value(json_object_get(j, "applicationCategoryType")) != 0;
+      g->skip = !g->playden && json_integer_value(json_object_get(j, "applicationCategoryType")) != 0;
       json_decref(j);
     }
-    if (!g->name[0]) {
+    if (!g->name[0] && i >= 0) {
       snprintf(p, sizeof p, "%s/%s/param.sfo", meta_dirs[i], tid);
       name_from_sfo(p, g->name, sizeof g->name);
     }
@@ -538,17 +582,20 @@ static void game_info(const char *tid, game_t *g) {
       n--;
     g->name[n] = 0;
   }
+  if (!g->name[0] && g->steam[0])
+    snprintf(g->name, sizeof g->name, "Steam game %s", g->steam);
   if (!g->name[0])
-    snprintf(g->name, sizeof g->name, "%s", tid);
+    snprintf(g->name, sizeof g->name, "%s", g->playden ? "PC game" : tid);
 }
-/* Looks for a line "TITLEID=https://...". */
+/* Looks for a line "TITLEID=https://..." or "steam-APPID=https://...". */
 static int cover_from_list(const char *p, const char *tid, char *out, size_t cap) {
   int ok = 0;
+  size_t k = strlen(tid);
   while (p && *p) {
     size_t n = strcspn(p, "\r\n");
-    if (n > 18 && !strncmp(p, tid, 9) && !strncmp(p + 9, "=https://", 9) && n - 10 < cap) {
-      memcpy(out, p + 10, n - 10);
-      out[n - 10] = 0;
+    if (n > k + 9 && !strncmp(p, tid, k) && !strncmp(p + k, "=https://", 9) && n - k - 1 < cap) {
+      memcpy(out, p + k + 1, n - k - 1);
+      out[n - k - 1] = 0;
       ok = 1;
     }
     p += n;
@@ -597,6 +644,90 @@ static int cover_from_page(const char *html, char *out, size_t cap) {
   }
   return 0;
 }
+static json_t *load_cache(void) {
+  json_t *cache = json_load_file(F_CACHE, 0, NULL);
+  if (!json_is_object(cache)) {
+    json_decref(cache);
+    cache = json_object();
+  }
+  return cache;
+}
+static void save_cache(json_t *cache, const char *key, const char *cover) {
+  json_object_set_new(cache, key, json_string(cover));
+  char *d = json_dumps(cache, JSON_INDENT(1));
+  if (d)
+    write_private(F_CACHE, d);
+  free(d);
+}
+/* The banner named by Steam's store. Newer games have no picture at the fixed address. */
+static int cover_from_steam_store(const char *json, const char *app, char *out, size_t cap) {
+  static const char host[] = ".steamstatic.com";
+  json_t *j = json ? json_loads(json, 0, NULL) : NULL;
+  const char *u = json_string_value(json_object_get(json_object_get(json_object_get(j, app), "data"), "header_image"));
+  int ok = 0;
+  if (u && !strncmp(u, "https://", 8)) {
+    size_t h = strspn(u + 8, "abcdefghijklmnopqrstuvwxyz0123456789.-"), n = strcspn(u, "?");
+    if (u[8 + h] == '/' && h > sizeof host - 1 && !strncmp(u + 8 + h - (sizeof host - 1), host, sizeof host - 1) && n < cap && n < 256) {
+      memcpy(out, u, n);
+      out[n] = 0;
+      ok = 1;
+    }
+  }
+  json_decref(j);
+  return ok;
+}
+/* PC games: own list, project list, saved result, Steam by app ID, neutral picture.
+   Everything is stored by Steam app ID, because Playden reuses title IDs. */
+static void find_playden_cover(game_t *g) {
+  char key[20], url[300];
+  int found = 0;
+  long code;
+  if (g->steam[0]) {
+    snprintf(key, sizeof key, "steam-%s", g->steam);
+    if (cover_from_ini(key, g->cover, sizeof g->cover))
+      return;
+  }
+  if (cover_from_ini(g->tid, g->cover, sizeof g->cover))
+    return;
+  if (!g->steam[0]) {
+    snprintf(g->cover, sizeof g->cover, "%s", DEFAULT_COVER);
+    logf_("cover: not a Steam game, using the neutral one");
+    return;
+  }
+  if (cover_from_project(key, g->cover, sizeof g->cover))
+    return;
+  json_t *cache = load_cache();
+  const char *c = json_string_value(json_object_get(cache, key));
+  if (c) {
+    snprintf(g->cover, sizeof g->cover, "%s", c);
+    json_decref(cache);
+    return;
+  }
+  snprintf(g->cover, sizeof g->cover,
+           "https://images.weserv.nl/?url=cdn.cloudflare.steamstatic.com/steam/apps/%s/library_600x900.jpg&w=512&default=" DEFAULT_COVER, g->steam);
+  if (access(F_NO_LOOKUP, F_OK) == 0) {
+    json_decref(cache);
+    return;
+  }
+  snprintf(url, sizeof url, STEAM_CDN "/steam/apps/%s/library_600x900.jpg", g->steam);
+  code = fetch(url, NULL);
+  if (code == 200) {
+    snprintf(g->cover, sizeof g->cover, "%s", url);
+    found = 1;
+  } else if (!g_quit) {
+    buf_t b = {0};
+    snprintf(url, sizeof url, STEAM_STORE "/api/appdetails?appids=%s&filters=basic", g->steam);
+    long sc = fetch(url, &b);
+    found = sc == 200 && cover_from_steam_store(b.p, g->steam, g->cover, sizeof g->cover);
+    free(b.p);
+  }
+  if (found)
+    save_cache(cache, key, g->cover);
+  else if (code) /* the picture server answered: the image service would not find one either */
+    snprintf(g->cover, sizeof g->cover, "%s", DEFAULT_COVER);
+  logf_("cover: %s", found ? g->cover : code ? "none on Steam, using the neutral one" : "Steam not reachable, using the image service");
+  json_decref(cache);
+}
 /* Own list, project list, saved result, store by title ID, store page, neutral picture. Discord loads the picture itself. */
 static void find_cover(game_t *g) {
   static const char *const all[] = {"GB/en", "US/en", "JP/ja", "HK/en"};
@@ -606,13 +737,13 @@ static void find_cover(game_t *g) {
   int found = 0;
   long code = 1;
 
+  if (g->playden) {
+    find_playden_cover(g);
+    return;
+  }
   if (cover_from_ini(g->tid, g->cover, sizeof g->cover) || cover_from_project(g->tid, g->cover, sizeof g->cover))
     return;
-  cache = json_load_file(F_CACHE, 0, NULL);
-  if (!json_is_object(cache)) {
-    json_decref(cache);
-    cache = json_object();
-  }
+  cache = load_cache();
   const char *c = json_string_value(json_object_get(cache, g->tid));
   if (c) {
     snprintf(g->cover, sizeof g->cover, "%s", c);
@@ -648,11 +779,7 @@ static void find_cover(game_t *g) {
     free(b.p);
   }
   if (found) {
-    json_object_set_new(cache, g->tid, json_string(g->cover));
-    char *d = json_dumps(cache, JSON_INDENT(1));
-    if (d)
-      write_private(F_CACHE, d);
-    free(d);
+    save_cache(cache, g->tid, g->cover);
   } else if (code) {
     snprintf(g->cover, sizeof g->cover, "%s", DEFAULT_COVER);
   }
