@@ -12,7 +12,7 @@ Works by itself, there is nothing to set up. Playden makes a PS5 title `FAKE78xx
 
 GOG, Epic, EA and imported games are shown by name with the neutral picture. The Playden launcher itself is not shown.
 
-This part was tested against a simulated console, not yet on a real one.
+Tested on a PS5 Slim with firmware 14.23, with the Steam version of Hollow Knight: Silksong. GOG, Epic, EA and imported games were only tested against a simulated console.
 
 ## Status
 
